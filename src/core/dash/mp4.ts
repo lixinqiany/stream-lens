@@ -23,9 +23,33 @@ function trackId(data:Uint8Array):number {
   const tkhd=boxes(data,8).find(b=>b.type==='tkhd');if(!tkhd)throw new Error(t("track_header_is_missing"));
   const offset=tkhd.start+tkhd.header+(data[tkhd.start+tkhd.header]===1?20:12);return new DataView(data.buffer,data.byteOffset,data.length).getUint32(offset);
 }
-function patchTrak(data:Uint8Array,newId:number) {
-  const out=data.slice(),tkhd=boxes(out,8).find(b=>b.type==='tkhd')!;
-  new DataView(out.buffer).setUint32(tkhd.start+tkhd.header+(out[tkhd.start+tkhd.header]===1?20:12),newId);return out;
+function rescaleMovieDuration(view:DataView,offset:number,wide:boolean,from:number,to:number) {
+  const duration=wide?view.getBigUint64(offset):BigInt(view.getUint32(offset));
+  const unknown=wide?0xffffffffffffffffn:0xffffffffn;
+  if(duration===unknown)return;
+  const scaled=(duration*BigInt(to)+BigInt(Math.floor(from/2)))/BigInt(from);
+  if(scaled>=unknown)throw new Error(t('invalid_dash_timescale'));
+  if(wide)view.setBigUint64(offset,scaled);else view.setUint32(offset,Number(scaled));
+}
+function movieTimescale(data:Uint8Array,box:Box) {
+  const start=box.start+box.header;
+  return new DataView(data.buffer,data.byteOffset).getUint32(start+(data[start]===1?20:12));
+}
+function patchTrak(data:Uint8Array,newId:number,sourceTimescale:number,targetTimescale:number) {
+  const out=data.slice(),children=boxes(out,8),tkhd=children.find(b=>b.type==='tkhd')!;
+  const view=new DataView(out.buffer),start=tkhd.start+tkhd.header,wide=out[start]===1;
+  view.setUint32(start+(wide?20:12),newId);
+  if(!sourceTimescale||!targetTimescale||sourceTimescale===targetTimescale)return out;
+  rescaleMovieDuration(view,start+(wide?28:20),wide,sourceTimescale,targetTimescale);
+  const edts=children.find(b=>b.type==='edts');
+  const elst=edts&&boxes(out,edts.start+edts.header,edts.start+edts.size).find(b=>b.type==='elst');
+  if(elst){
+    const base=elst.start+elst.header,version=out[base],entrySize=version===1?20:12;
+    const length=view.getUint32(base+4);
+    if(version>1||base+8+length*entrySize>elst.start+elst.size)throw new Error(t('invalid_dash_timescale'));
+    for(let i=0;i<length;i++)rescaleMovieDuration(view,base+8+i*entrySize,version===1,sourceTimescale,targetTimescale);
+  }
+  return out;
 }
 function handler(data:Uint8Array):string {
   const mdia=boxes(data,8).find(b=>b.type==='mdia');if(!mdia)throw new Error(t("track_media_information_is_missing"));
@@ -53,8 +77,10 @@ export function mergeDashInit(video:Uint8Array,audio:Uint8Array) {
     const copy=part(data,trex);new DataView(copy.buffer).setUint32(trex.header+4,newId);defaults.push(copy);
   }
   const mvhd=vc.find(b=>b.type==='mvhd');if(!mvhd)throw new Error(t("movie_header_is_missing"));
+  const audioMovie=ac.find(b=>b.type==='mvhd');
+  const sourceTimescale=audioMovie?movieTimescale(audio,audioMovie):0,targetTimescale=movieTimescale(video,mvhd);
   const movie=part(video,mvhd);new DataView(movie.buffer).setUint32(movie.length-4,Math.max(vId,newAudioId)+1);
-  return {data:concat([part(video,ftyp),box('moov',[movie,vt,patchTrak(at,newAudioId),box('mvex',defaults)])]),videoId:vId,audioId:newAudioId};
+  return {data:concat([part(video,ftyp),box('moov',[movie,vt,patchTrak(at,newAudioId,sourceTimescale,targetTimescale),box('mvex',defaults)])]),videoId:vId,audioId:newAudioId};
 }
 export type DashSegment={range:Range;time:number;duration:number};
 export function parseSidx(data:Uint8Array,absoluteOffset:number):DashSegment[] {
