@@ -1,6 +1,11 @@
 // Shared strings for extension pages, content controls and engine errors.
 export const messages = {
   "site_playback_unavailable": {"zh":"无法读取可下载的播放信息，请确认视频在原站可正常播放", "en":"Downloadable playback information is unavailable. Check that the video plays on its source site."},
+  "youtube_sign_in_to_play": {"zh":"YouTube 要求登录验证。请在原视频页完成验证并确认可以播放，再重试下载。", "en":"YouTube requires sign-in verification. Complete it on the original video page and confirm playback before retrying."},
+  "youtube_download_session_rejected": {"zh":"网页可以播放，但 YouTube 拒绝了扩展获取下载地址的请求。", "en":"The video can play on the page, but YouTube rejected the extension’s request for download URLs."},
+  "youtube_sabr_playback_only": {"zh":"网页可以播放此视频的 SABR 流。YouTube 拒绝提供扩展可直接保存的音视频地址。", "en":"The page can play this video’s SABR stream. YouTube declined to provide audio and video URLs the extension can save directly."},
+  "youtube_download_info_denied": {"zh":"YouTube 拒绝返回可下载的音视频地址（HTTP {0}）。", "en":"YouTube denied access to downloadable audio and video URLs (HTTP {0})."},
+  "youtube_sabr_playback_denied": {"zh":"当前网页提供的是 SABR 播放流，YouTube 拒绝返回扩展可保存的音视频地址（HTTP {0}）。", "en":"The page provides a SABR playback stream. YouTube denied access to audio and video URLs the extension can save (HTTP {0})."},
   "mp4_structure_is_truncated": {
     "zh": "MP4 结构被截断",
     "en": "MP4 structure is truncated"

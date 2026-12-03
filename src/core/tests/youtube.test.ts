@@ -45,6 +45,49 @@ test('YouTube resolver uses permission-checked JSON POST for public playback and
  }finally{globalThis.fetch=previousFetch;}
 });
 
+test('YouTube renews expired tracks from the open player through the existing resolver',async()=>{
+ const previousFetch=globalThis.fetch;
+ Object.assign(globalThis,{chrome:{permissions:{contains:async()=>true}}});
+ const old=player(),fresh=player(),url=youtubeEndpoint(`https://youtu.be/${id}`)!;
+ for(const f of old.streamingData.adaptiveFormats)f.url+='&expire=1';
+ let requests=0;
+ globalThis.fetch=async input=>{
+  assert.equal(input,url);requests++;
+  return new Response(`ytInitialPlayerResponse = ${JSON.stringify(fresh)};`);
+ };
+ try{
+  const parsed=await resolveYoutube(url,[old]);
+  assert.equal(parsed.variants.length,2);assert.equal(requests,1);
+  assert.equal(parsed.variants[0].url,fresh.streamingData.adaptiveFormats[0].url);
+ }finally{globalThis.fetch=previousFetch;}
+});
+
+test('YouTube distinguishes a denied download request from a login check in the original player',async()=>{
+ const url=youtubeEndpoint(`https://youtu.be/${id}`)!;
+ const sabr={...player(),streamingData:{adaptiveFormats:[],serverAbrStreamingUrl:'https://rr1.googlevideo.com/videoplayback?sabr=1'}};
+ const denied={playabilityStatus:{status:'LOGIN_REQUIRED'}};
+ let requests=0;
+ const request=async()=>{requests++;return {status:200,player:denied};};
+ await assert.rejects(resolveYoutube(url,[sabr],request),/SABR/);
+ await assert.rejects(resolveYoutube(url,[denied],request),/登录验证|sign-in verification/i);
+ assert.equal(requests,1);
+});
+
+test('YouTube resolves matching SABR media already used by the browser before requesting download URLs',async()=>{
+ const url=youtubeEndpoint(`https://youtu.be/${id}`)!;
+ const media='https://rr1.googlevideo.com/videoplayback?sabr=1&id=media&expire=4102444800&cver=2.20261202.00.00';
+ const response={...player(),streamingData:{serverAbrStreamingUrl:media,adaptiveFormats:[
+  {itag:137,height:1080,qualityLabel:'1080p',lastModified:'123',mimeType:'video/mp4; codecs="avc1.640028"'},
+  {itag:140,audioQuality:'AUDIO_QUALITY_MEDIUM',lastModified:'123',mimeType:'audio/mp4; codecs="mp4a.40.2"'},
+ ]},sabrSession:{mediaUrl:media,config:'AQ',clientName:1}};
+ const result=await resolveYoutube(url,[response],async()=>{throw Error('legacy player was requested');});
+ assert.equal(result.variants[0].id,'yt-sabr-137');assert.equal(result.variants[0].sabr?.audio.itag,140);
+ response.sabrSession.mediaUrl=media.replace('id=media','id=another-video');
+ let legacy=false;
+ await assert.rejects(resolveYoutube(url,[response],async()=>{legacy=true;return {status:403};}),/SABR.*HTTP 403/);
+ assert(legacy);
+});
+
 test('YouTube permits archived broadcasts and VOD HLS alternatives, while rejecting active live playback',()=>{
  const archive=player();Object.assign(archive.videoDetails,{isLiveContent:true});Object.assign(archive.streamingData,{hlsManifestUrl:'https://example.com/vod.m3u8'});assert.equal(parseYoutubePlayer(archive,id).variants.length,2);
  Object.assign(archive.videoDetails,{isLive:true});assert.throws(()=>parseYoutubePlayer(archive,id));

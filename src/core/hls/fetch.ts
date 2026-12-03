@@ -30,13 +30,15 @@ export async function allowedFetch(url:string,options:{signal?:AbortSignal;range
   if(options.range&&size!==options.range.length) throw new Error(t("video_segment_is_incomplete"));
   return {data,url:response.url||url};
 }
-export async function allowedResponse(url:string,options:{signal?:AbortSignal;range?:Range;cache?:RequestCache;stream?:boolean;json?:unknown}={}) {
+export async function allowedResponse(url:string,options:{signal?:AbortSignal;range?:Range;cache?:RequestCache;stream?:boolean;json?:unknown;sabrBody?:Uint8Array<ArrayBuffer>}={}) {
   const pattern=originPattern(url);
   if(!await hasPermission(pattern)) throw new PermissionError([pattern]);
   const headers:Record<string,string>={};
   if(options.json!==undefined)headers['Content-Type']='application/json';
+  if(options.sabrBody){headers['Content-Type']='application/x-protobuf';headers.Accept='application/vnd.yt-ump';}
   if(options.range) headers.Range=`bytes=${options.range.offset}-${options.range.offset+options.range.length-1}`;
-  const response=await fetch(url,{method:options.json===undefined?'GET':'POST',body:options.json===undefined?undefined:JSON.stringify(options.json),credentials:'include',headers,cache:options.cache,signal:options.stream?options.signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000)});
+  const body=options.sabrBody??(options.json===undefined?undefined:JSON.stringify(options.json));
+  const response=await fetch(url,{method:body===undefined?'GET':'POST',body,credentials:options.sabrBody?'omit':'include',redirect:options.sabrBody?'error':undefined,headers,cache:options.cache,signal:options.stream?options.signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000)});
   // Redirect targets also require explicit permission before their contents are consumed.
   const finalPattern=originPattern(response.url||url);
   if(finalPattern!==pattern&&!await hasPermission(finalPattern)) {await response.body?.cancel();throw new PermissionError([finalPattern]);}

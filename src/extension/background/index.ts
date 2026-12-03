@@ -1,9 +1,10 @@
 import {t,watchLanguage,localizeQuality,browserLocale,setLanguage} from '../../i18n';
-import { defaults, httpUrl, originPattern, activeStates, clearableStates, runningStates, safeFilename, type DownloadRecord, type MediaAsset, type PageCatalog, type Preferences, type Snapshot, type VideoEvidence } from '../../core/model';
+import { defaults, httpUrl, originPattern, isStreamProtocol, activeStates, clearableStates, runningStates, safeFilename, type DownloadRecord, type MediaAsset, type PageCatalog, type Preferences, type Snapshot, type VideoEvidence } from '../../core/model';
 import { mergeEvidence, protocolFor } from '../../core/discovery/catalog';
 import {playerKey, selectedAssets} from '../../core/discovery/selection';
 import {biliEndpoint,biliPlayEndpoint,isBiliEndpoint,parseBiliPlayResponse} from '../../core/sites/bilibili';
-import {youtubeEndpoint,isYoutubeEndpoint,resolveYoutube} from '../../core/sites/youtube';
+import {youtubeEndpoint,isYoutubeEndpoint} from '../../core/sites/youtube';
+import {resolveYoutubeInTab} from './youtube';
 import {douyinEndpoint,isDouyinEndpoint,resolveDouyin,douyinMobileAgent} from '../../core/sites/douyin';
 import { allowedFetch, PermissionError } from '../../core/hls/fetch';
 import {ResolutionCache} from '../../core/discovery/resolution';
@@ -181,7 +182,7 @@ async function resolveAssetNow(tabId:number,assetId:string,identity:string):Prom
   if(isDouyinEndpoint(asset.pageUrl,asset.url)){
     await ensureDouyinHeaders();const parsed=await resolveDouyin(asset.pageUrl);asset.variants=parsed.variants;asset.duration=parsed.duration;
   } else if(asset.protocol==='DASH'&&isYoutubeEndpoint(asset.pageUrl,asset.url)){
-    const parsed=await resolveYoutube(asset.pageUrl);asset.variants=parsed.variants;asset.duration=parsed.duration;
+    const parsed=await resolveYoutubeInTab(asset.pageUrl,tabId);asset.variants=parsed.variants;asset.duration=parsed.duration;
   } else if(asset.protocol==='DASH') {
     await ensureBiliHeaders();
     let endpoint=isBiliEndpoint(asset.pageUrl,asset.url)?asset.url:biliEndpoint(asset.pageUrl);if(!endpoint)throw new Error(t("dash_downloads_from_this_site_are_not_supported"));
@@ -310,16 +311,17 @@ async function startTask(tabId:number,assetId:string,variantId?:string,name?:str
   const missing:string[]=[];for(const origin of origins)if(!await chrome.permissions.contains({origins:[origin]}))missing.push(origin);if(missing.length)throw new PermissionError(missing);
   const tasks=await getTasks();
   if(expectedPlayer){await pageQueue;const current=await getPage(tabId);if(current?.selection?.playerId!==expectedPlayer.id||current.selection.sourceKey!==expectedPlayer.source)throw new Error(t("the_video_changed_select_it_again_105"));}
-  const duplicate=tasks.find(t=>t.url===variant.url&&activeStates.includes(t.state));if(duplicate)return{id:duplicate.id,duplicate:!destination||duplicate.destinationId!==destination.id};
-  if((['HLS','DASH'].includes(asset.protocol)||destination||(await getPreferences()).saveAs)&&tasks.filter(t=>(['HLS','DASH'].includes(t.protocol)||t.destinationId)&&activeStates.includes(t.state)).length>=2)throw new Error(t("up_to_two_streaming_downloads_can_run_at"));
-  const extension=asset.protocol==='WEBM'?'webm':'mp4';
+  const protocol=variant.sabr?'SABR':asset.protocol;
+  const duplicate=tasks.find(t=>activeStates.includes(t.state)&&(variant.sabr?t.sabr?.videoId===variant.sabr.videoId&&t.sabr.video.itag===variant.sabr.video.itag:t.url===variant.url));if(duplicate)return{id:duplicate.id,duplicate:!destination||duplicate.destinationId!==destination.id};
+  if((isStreamProtocol(protocol)||destination||(await getPreferences()).saveAs)&&tasks.filter(t=>(isStreamProtocol(t.protocol)||t.destinationId)&&activeStates.includes(t.state)).length>=2)throw new Error(t("up_to_two_streaming_downloads_can_run_at"));
+  const extension=protocol==='WEBM'?'webm':'mp4';
   const filename=safeFilename(name?.trim()||asset.title,localizeQuality(variant.label),extension);
   if(!destination&&(await getPreferences()).saveAs)return openSaveRequest({tabId,assetId,variantId:variant.id,name,filename,pageUrl:asset.pageUrl,expectedPlayer,createdAt:Date.now()});
   if(destination)await availableDestination(destination.id);
-  const task:DownloadRecord={id:crypto.randomUUID(),assetId,title:asset.title,filename:destination?.filename||filename,destinationId:destination?.id,pageUrl:asset.pageUrl,url:variant.url,protocol:asset.protocol,dash:variant.dash,resolutionUrl:(isBiliEndpoint(asset.pageUrl,asset.url)||isYoutubeEndpoint(asset.pageUrl,asset.url)||isDouyinEndpoint(asset.pageUrl,asset.url))?asset.url:undefined,quality:variant.label,state:'resolving',createdAt:Date.now(),updatedAt:Date.now(),bytes:0,segments:0,speed:0};
+  const task:DownloadRecord={id:crypto.randomUUID(),assetId,title:asset.title,filename:destination?.filename||filename,destinationId:destination?.id,pageUrl:asset.pageUrl,url:variant.url,protocol,dash:variant.dash,sabr:variant.sabr,resolutionUrl:(isBiliEndpoint(asset.pageUrl,asset.url)||isYoutubeEndpoint(asset.pageUrl,asset.url)||isDouyinEndpoint(asset.pageUrl,asset.url))?asset.url:undefined,quality:variant.label,state:'resolving',createdAt:Date.now(),updatedAt:Date.now(),bytes:0,segments:0,speed:0};
   await mutateTasks(current=>({tasks:[task,...current],value:undefined}));
   try {
-    if(['HLS','DASH'].includes(asset.protocol)||task.destinationId){await launchRunner(task);}
+    if(isStreamProtocol(task.protocol)||task.destinationId){await launchRunner(task);}
     else await createNativeDownload(task,variant.url);
   }catch(error){await mutateTasks(tasks=>({tasks:tasks.map(t=>t.id===task.id&&t.state!=='cancelling'?{...t,state:'failed',error:errorText(error),updatedAt:Date.now()}:t),value:undefined}));if(destination)return {id:task.id,duplicate:false,failed:true};throw error;}
   return{id:task.id,duplicate:false};
@@ -332,13 +334,13 @@ async function updateDownload(downloadId:number) {
     const task=(await getTasks()).find(t=>t.downloadId===downloadId);if(!task)return;
     if(task.state==='cancelling')return;
     if(task.state==='cancelled'&&item.state==='in_progress')return;
-    const state=item.state==='complete'?'completed':item.state==='interrupted'?(task.state==='cancelled'||item.error==='USER_CANCELED'?'cancelled':'failed'):item.paused?'paused':['HLS','DASH'].includes(task.protocol)?'saving':'downloading';
-    const bytes=['HLS','DASH'].includes(task.protocol)?task.bytes:item.bytesReceived;
+    const state=item.state==='complete'?'completed':item.state==='interrupted'?(task.state==='cancelled'||item.error==='USER_CANCELED'?'cancelled':'failed'):item.paused?'paused':isStreamProtocol(task.protocol)?'saving':'downloading';
+    const bytes=isStreamProtocol(task.protocol)?task.bytes:item.bytesReceived;
     const totalBytes=item.totalBytes>0?item.totalBytes:undefined;
     if(task.state===state&&task.bytes===bytes&&task.totalBytes===totalBytes)return;
     const elapsed=Math.max(.001,(Date.now()-task.updatedAt)/1000);
     await mutateTasks(tasks=>({tasks:tasks.map(current=>current.id===task.id&&current.state!=='cancelling'?{...current,state,bytes,totalBytes,speed:state==='downloading'?Math.max(0,(item.bytesReceived-task.bytes)/elapsed):0,error:state==='failed'?t("file_save_failed",[item.error||t("please_retry")]):undefined,updatedAt:Date.now()}:current),value:undefined}));
-    if(['completed','failed','cancelled'].includes(state)&&['HLS','DASH'].includes(task.protocol)){await tellRunner({target:'runner',type:'RELEASE',id:task.id}).catch(()=>{});await patchTask(task.id,{outputUrl:undefined});}
+    if(['completed','failed','cancelled'].includes(state)&&isStreamProtocol(task.protocol)){await tellRunner({target:'runner',type:'RELEASE',id:task.id}).catch(()=>{});await patchTask(task.id,{outputUrl:undefined});}
   }finally{downloadJobs.delete(downloadId);}
 }
 chrome.downloads.onChanged.addListener(delta=>{void updateDownload(delta.id);});
@@ -403,12 +405,12 @@ async function cancelTaskNow(id:string) {
       const [item]=await chrome.downloads.search({id:downloadId});
       if(item?.state==='complete'){
         await patchTask(id,{state:'completed',speed:0});
-        if(['HLS','DASH'].includes(task.protocol)&&await chrome.offscreen.hasDocument())await tellRunner({target:'runner',type:'RELEASE',id});
+        if(isStreamProtocol(task.protocol)&&await chrome.offscreen.hasDocument())await tellRunner({target:'runner',type:'RELEASE',id});
         throw new Error(t('download_already_finished'));
       }
       if(item?.state==='in_progress')await chrome.downloads.cancel(downloadId);
     }
-    if(['HLS','DASH'].includes(task.protocol)||task.destinationId){
+    if(isStreamProtocol(task.protocol)||task.destinationId){
       await runnerDispatches.get(id)?.catch(()=>{});
       if(await chrome.offscreen.hasDocument())await tellRunner({target:'runner',type:'CONTROL',id,action:'cancel'});
       if(!task.destinationId)await removeTemporary(id);
@@ -435,7 +437,7 @@ async function taskCommand(id:string,action:Extract<UiCommand,{type:'TASK'}>['ac
     if(!['failed','cancelled'].includes(task.state))return;
     if(!destination&&(task.destinationId||(await getPreferences()).saveAs))return openSaveRequest({tabId:-1,assetId:task.assetId,filename:task.filename,pageUrl:task.pageUrl,retryId:id,createdAt:Date.now()});
     if(destination)await availableDestination(destination.id);
-    if((['HLS','DASH'].includes(task.protocol)||destination)&&(await getTasks()).filter(t=>(['HLS','DASH'].includes(t.protocol)||t.destinationId)&&activeStates.includes(t.state)).length>=2)throw new Error(t("finish_another_streaming_download_first"));
+    if((isStreamProtocol(task.protocol)||destination)&&(await getTasks()).filter(t=>(isStreamProtocol(t.protocol)||t.destinationId)&&activeStates.includes(t.state)).length>=2)throw new Error(t("finish_another_streaming_download_first"));
     if(!await chrome.permissions.contains({origins:[originPattern(task.url)]}))throw new PermissionError([originPattern(task.url)]);
     let refreshed:Partial<DownloadRecord>={};
     if(task.protocol==='HLS'&&/410/.test(task.error||''))refreshed={url:await refreshHls(task)};
@@ -443,11 +445,11 @@ async function taskCommand(id:string,action:Extract<UiCommand,{type:'TASK'}>['ac
       await ensureDouyinHeaders();const parsed=await resolveDouyin(task.pageUrl);const variant=parsed.variants[0];
       refreshed={url:variant.url,resolutionUrl:douyinEndpoint(task.pageUrl)};
       if(!await chrome.permissions.contains({origins:[originPattern(variant.url)]}))throw new PermissionError([originPattern(variant.url)]);
-    } else if(task.protocol==='DASH'&&youtubeEndpoint(task.pageUrl)){
-      const parsed=await resolveYoutube(task.pageUrl);const variant=parsed.variants.find(v=>v.label===task.quality);
+    } else if((task.protocol==='DASH'||task.protocol==='SABR')&&youtubeEndpoint(task.pageUrl)){
+      const parsed=await resolveYoutubeInTab(task.pageUrl);const variant=parsed.variants.find(v=>v.label===task.quality);
       if(!variant)throw new Error(t('your_account_no_longer_offers_select_an_available',[task.quality]));
-      refreshed={url:variant.url,dash:variant.dash,resolutionUrl:youtubeEndpoint(task.pageUrl)};
-      const origins=[originPattern(variant.url),originPattern(variant.dash!.audio.url)];
+      refreshed={url:variant.url,protocol:variant.sabr?'SABR':'DASH',dash:variant.dash,sabr:variant.sabr,resolutionUrl:youtubeEndpoint(task.pageUrl)};
+      const origins=[originPattern(variant.url),...(variant.dash?[originPattern(variant.dash.audio.url)]:[])];
       if(!await chrome.permissions.contains({origins}))throw new PermissionError(origins);
     } else if(task.protocol==='DASH'&&biliEndpoint(task.pageUrl)){
       await ensureBiliHeaders();
@@ -469,7 +471,7 @@ async function taskCommand(id:string,action:Extract<UiCommand,{type:'TASK'}>['ac
     const reset:DownloadRecord={...task,...refreshed,destinationId:destination?.id,filename:destination?.filename||task.filename,state:'resolving',bytes:0,segments:0,totalSegments:undefined,totalBytes:undefined,downloadId:undefined,error:undefined,neededOrigins:undefined,speed:0,updatedAt:Date.now()};
     await patchTask(id,reset);
     if(task.destinationId&&task.destinationId!==reset.destinationId)await forgetDestination(task.destinationId).catch(()=>{});
-    if(['HLS','DASH'].includes(task.protocol)||reset.destinationId){try{await launchRunner(reset);}catch(error){await mutateTasks(tasks=>({tasks:tasks.map(t=>t.id===id&&t.state!=='cancelling'?{...t,state:'failed',error:errorText(error),updatedAt:Date.now()}:t),value:undefined}));if(destination)return {id,duplicate:false,failed:true};throw error;}}
+    if(isStreamProtocol(reset.protocol)||reset.destinationId){try{await launchRunner(reset);}catch(error){await mutateTasks(tasks=>({tasks:tasks.map(t=>t.id===id&&t.state!=='cancelling'?{...t,state:'failed',error:errorText(error),updatedAt:Date.now()}:t),value:undefined}));if(destination)return {id,duplicate:false,failed:true};throw error;}}
     else{try{await createNativeDownload(reset,reset.url);}catch(error){await mutateTasks(tasks=>({tasks:tasks.map(t=>t.id===id&&t.state!=='cancelling'?{...t,state:'failed',error:errorText(error),updatedAt:Date.now()}:t),value:undefined}));if(destination)return {id,duplicate:false,failed:true};throw error;}}
     return;
   }
@@ -477,7 +479,7 @@ async function taskCommand(id:string,action:Extract<UiCommand,{type:'TASK'}>['ac
   if(!activeStates.includes(task.state)||task.state==='cancelling')return;
   if(task.destinationId&&task.state==='saving')throw new Error(t("saving_the_file_please_wait"));
   if(task.downloadId!==undefined){if(action==='pause')await chrome.downloads.pause(task.downloadId);if(action==='resume')await chrome.downloads.resume(task.downloadId);await updateDownload(task.downloadId);}
-  else if(['HLS','DASH'].includes(task.protocol)||task.destinationId) {
+  else if(isStreamProtocol(task.protocol)||task.destinationId) {
     if(!await chrome.offscreen.hasDocument()){await patchTask(id,{state:'failed',error:t("the_download_service_stopped_retry_from_the_beginning")});return;}
     await tellRunner({target:'runner',type:'CONTROL',id,action});
   }

@@ -5,6 +5,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import mux from 'mux.js';
+import {CompositeBuffer,UmpWriter} from 'googlevideo/ump';
+import {FormatInitializationMetadata,MediaHeader,UMPPartId} from 'googlevideo/protos';
+import {buildSabrFormat} from 'googlevideo/utils';
 import {boxes,concat} from '../dash/mp4';
 import type {DownloadRecord} from '../model';
 function indexed(data:Uint8Array) {
@@ -67,4 +70,46 @@ test('cancelled selected DASH discards partial staging and preserves an existing
  await until(()=>messages.some(m=>m.task?.segments===1));assert(file.stats().staged>32);
  await command({type:'CONTROL',id:t.id,action:'cancel'});assert.equal(file.stats().aborts,1);assert.equal(file.stats().staged,0);
  assert.deepEqual(file.bytes(),original);assert(!messages.some(m=>m.type==='SAVED'));block=false;
+});
+
+test('SABR runner requests the playback transport and saves a complete two-track MP4',async()=>{
+ const videoId='jNQXAC9IVRw',url='https://rr1.googlevideo.com/videoplayback?sabr=1&id=media&expire=4102444800';
+ const formats=[
+  buildSabrFormat({itag:134,lastModified:'1',mimeType:'video/mp4; codecs="avc1.64001F"',qualityLabel:'360p',bitrate:350000}),
+  buildSabrFormat({itag:140,lastModified:'1',mimeType:'audio/mp4; codecs="mp4a.40.2"',audioQuality:'AUDIO_QUALITY_MEDIUM',bitrate:128000}),
+ ];
+ const buffer=new CompositeBuffer(),ump=new UmpWriter(buffer);
+ let headerId=0;
+ for(const [track,format] of [[video,formats[0]],[audio,formats[1]]] as const){
+  const data=track.data,atoms=boxes(data),initEnd=track.track.index.offset+track.track.index.length;
+  const fragments=atoms.flatMap((box,i)=>box.type==='moof'?[data.subarray(box.start,atoms[i+1].start+atoms[i+1].size)]:[]);
+  const formatId={itag:format.itag,lastModified:format.lastModified};
+  ump.write(UMPPartId.FORMAT_INITIALIZATION_METADATA,FormatInitializationMetadata.encode({videoId,formatId,mimeType:format.mimeType,endSegmentNum:String(fragments.length),endTimeTicks:String(fragments.length*1000),endTimeTimescale:'1000'}).finish());
+  [data.subarray(0,initEnd),...fragments].forEach((segment,index)=>{
+   headerId++;
+   ump.write(UMPPartId.MEDIA_HEADER,MediaHeader.encode({videoId,formatId,headerId,segmentNum:index,isInitializationSegment:index===0,segmentLengthBytes:String(segment.length),startMs:String(Math.max(0,index-1)*1000),durationMs:index?'1000':'0'}).finish());
+   ump.write(UMPPartId.MEDIA,concat([Uint8Array.of(headerId),segment]));
+   ump.write(UMPPartId.MEDIA_END,Uint8Array.of(headerId));
+  });
+ }
+ const saved=destinationFile(),record=task(),previous=globalThis.fetch;
+ record.destinationId=await rememberDestination(saved.handle);
+ record.url=url;record.protocol='SABR';record.dash=undefined;
+ record.sabr={videoId,config:'AQ',clientName:1,clientVersion:'2.20261202.00.00',video:formats[0],audio:formats[1],durationMs:4000};
+ let requests=0;
+ globalThis.fetch=async(input,options)=>{
+  assert.equal(new URL(String(input)).searchParams.get('sabr'),'1');assert.equal(options?.method,'POST');
+  assert(options?.body instanceof Uint8Array);assert.equal(options.redirect,'error');
+  if(requests++)throw Error('Unexpected extra media request');
+  return new Response(concat(buffer.chunks),{headers:{'Content-Type':'application/vnd.yt-ump'}});
+ };
+ try{
+  await command({type:'RUN',task:record});
+  await until(()=>messages.some(m=>m.type==='SAVED'||m.task?.state==='failed'));
+  assert(messages.some(m=>m.type==='SAVED'),JSON.stringify(messages));assert.equal(requests,1);
+  const mp4=saved.bytes()!;
+  assert.deepEqual(mux.mp4.probe.tracks(mp4).map(t=>t.type).sort(),['audio','video']);
+  const moov=boxes(mp4).find(box=>box.type==='moov')!,movie=boxes(mp4,moov.start+moov.header,moov.start+moov.size).find(box=>box.type==='mvhd')!;
+  assert.equal(new DataView(mp4.buffer,mp4.byteOffset).getUint32(movie.start+movie.header+16),0);
+ }finally{globalThis.fetch=previous;}
 });

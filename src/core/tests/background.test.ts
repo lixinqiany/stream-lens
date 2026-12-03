@@ -1,3 +1,4 @@
+import {runInNewContext} from 'node:vm';
 import {destinationDatabase,destinationFile} from './support/destinations';
 import {rememberDestination} from '../../platform/destination';
 const destinationRecords=destinationDatabase();const chooserWindows:any[]=[];let removedWindow:(id:number)=>void=()=>{};let windowFocuses=0;let runnerReject=false;
@@ -8,7 +9,7 @@ const event=()=>{
 };
 const local:Record<string,any>={};const session:Record<string,any>={};let receive:any;let headerRules:any[]=[];let headerWrites=0;const runner:any[]=[];const downloads=new Map<number,any>();let nextId=1;let runnerAlive=false;let granted=true;let releaseDownload:(id:number)=>void;let delayDownload=false;let cancelReply:undefined|(()=>Promise<any>);let runReply:undefined|(()=>Promise<any>);let temporaryFailure=false;const temporaryFiles=new Set<string>();
 const store=(data:Record<string,any>)=>({get:async(key:string|null)=>key===null?structuredClone(data):({[key]:structuredClone(data[key])}),set:async(patch:any)=>{Object.assign(data,structuredClone(patch));},remove:async(key:string)=>{delete data[key];}});
-Object.assign(globalThis,{chrome:{windows:{create:async(options:any)=>{chooserWindows.push(options);return {id:chooserWindows.length};},update:async()=>{windowFocuses++;},remove:async(id:number)=>{removedWindow(id);},onRemoved:{addListener:(fn:any)=>{removedWindow=fn;}}},declarativeNetRequest:{RuleActionType:{MODIFY_HEADERS:'modifyHeaders'},HeaderOperation:{SET:'set'},ResourceType:{XMLHTTPREQUEST:'xmlhttprequest'},getSessionRules:async()=>structuredClone(headerRules),updateSessionRules:async({removeRuleIds,addRules}:any)=>{headerWrites++;headerRules=[...headerRules.filter(r=>!removeRuleIds.includes(r.id)),...addRules]}},runtime:{id:'test',getURL:(p:string)=>'chrome-extension://test/'+p,onInstalled:event(),onStartup:event(),onMessage:{addListener:(fn:any)=>{receive=fn;}},sendMessage:async(m:any)=>{runner.push(m);if(m.type==='RUN'&&runReply)return runReply();if(m.type==='CONTROL'&&m.action==='cancel'&&cancelReply)return cancelReply();return runnerReject&&m.type==='RUN'?{ok:false,error:'runner unavailable'}:{ok:true};}},sidePanel:{setPanelBehavior:async()=>{}},storage:{local:store(local),session:store(session)},scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{},executeScript:async()=>{}},permissions:{contains:async()=>granted,getAll:async()=>({origins:['https://cdn.example/*']}),onRemoved:event(),onAdded:event()},tabs:{onRemoved:event(),onUpdated:event(),get:async()=>({id:1,url:'https://page.example/',title:'Test'}),sendMessage:async()=>{},create:async()=>{}},webRequest:{onBeforeRequest:event(),onHeadersReceived:event()},action:{setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},offscreen:{Reason:{BLOBS:'BLOBS'},hasDocument:async()=>runnerAlive,createDocument:async()=>{runnerAlive=true;}},alarms:{create:async()=>{},onAlarm:event()},downloads:{onChanged:event(),download:async(options:any)=>{const id=nextId++;downloads.set(id,{saveAs:options.saveAs,id,state:'in_progress',bytesReceived:10,totalBytes:100,url:options.url});if(delayDownload)return new Promise<number>(resolve=>{releaseDownload=()=>resolve(id);});return id;},search:async({id}:any)=>downloads.has(id)?[downloads.get(id)]:[],pause:async(id:number)=>{downloads.get(id).paused=true;},resume:async(id:number)=>{downloads.get(id).paused=false;},cancel:async(id:number)=>{Object.assign(downloads.get(id),{state:'interrupted',error:'USER_CANCELED'});},show:async()=>{}}}});
+Object.assign(globalThis,{chrome:{windows:{create:async(options:any)=>{chooserWindows.push(options);return {id:chooserWindows.length};},update:async()=>{windowFocuses++;},remove:async(id:number)=>{removedWindow(id);},onRemoved:{addListener:(fn:any)=>{removedWindow=fn;}}},declarativeNetRequest:{RuleActionType:{MODIFY_HEADERS:'modifyHeaders'},HeaderOperation:{SET:'set'},ResourceType:{XMLHTTPREQUEST:'xmlhttprequest'},getSessionRules:async()=>structuredClone(headerRules),updateSessionRules:async({removeRuleIds,addRules}:any)=>{headerWrites++;headerRules=[...headerRules.filter(r=>!removeRuleIds.includes(r.id)),...addRules]}},runtime:{id:'test',getURL:(p:string)=>'chrome-extension://test/'+p,onInstalled:event(),onStartup:event(),onMessage:{addListener:(fn:any)=>{receive=fn;}},sendMessage:async(m:any)=>{runner.push(m);if(m.type==='RUN'&&runReply)return runReply();if(m.type==='CONTROL'&&m.action==='cancel'&&cancelReply)return cancelReply();return runnerReject&&m.type==='RUN'?{ok:false,error:'runner unavailable'}:{ok:true};}},sidePanel:{setPanelBehavior:async()=>{}},storage:{local:store(local),session:store(session)},scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{},executeScript:async()=>[]},permissions:{contains:async()=>granted,getAll:async()=>({origins:['https://cdn.example/*']}),onRemoved:event(),onAdded:event()},tabs:{onRemoved:event(),onUpdated:event(),query:async()=>[],get:async()=>({id:1,url:'https://page.example/',title:'Test'}),sendMessage:async()=>{},create:async()=>{}},webRequest:{onBeforeRequest:event(),onHeadersReceived:event()},action:{setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},offscreen:{Reason:{BLOBS:'BLOBS'},hasDocument:async()=>runnerAlive,createDocument:async()=>{runnerAlive=true;}},alarms:{create:async()=>{},onAlarm:event()},downloads:{onChanged:event(),download:async(options:any)=>{const id=nextId++;downloads.set(id,{saveAs:options.saveAs,id,state:'in_progress',bytesReceived:10,totalBytes:100,url:options.url});if(delayDownload)return new Promise<number>(resolve=>{releaseDownload=()=>resolve(id);});return id;},search:async({id}:any)=>downloads.has(id)?[downloads.get(id)]:[],pause:async(id:number)=>{downloads.get(id).paused=true;},resume:async(id:number)=>{downloads.get(id).paused=false;},cancel:async(id:number)=>{Object.assign(downloads.get(id),{state:'interrupted',error:'USER_CANCELED'});},show:async()=>{}}}});
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:{storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({removeEntry:async(name:string)=>{if(temporaryFailure)throw new Error('disk busy');temporaryFiles.delete(name);}})})}}});
 globalThis.fetch=async()=>new Response('#EXTM3U\n#EXTINF:10,\na.ts\n#EXT-X-ENDLIST');
 await import('../../extension/background/index');
@@ -325,6 +326,63 @@ test('YouTube background resolves canonical source, starts paired tracks and ren
   const response=await ui({type:'START',tabId:1,assetId:asset.id,variantId:'yt-137'});assert(response.ok,response.error);assert.equal(downloads.size,0);assert.match(local.tasks[0].dash.audio.url,/itag=140/);assert.equal(local.tasks[0].resolutionUrl,pageUrl);
   local.tasks[0].state='failed';local.tasks[0].url='https://rr1.googlevideo.com/expired';const retry=await ui({type:'TASK',id:local.tasks[0].id,action:'retry'});assert(retry.ok,retry.error);assert.equal(local.tasks[0].quality,'1080p');assert.match(local.tasks[0].url,/token=fresh/);
  }finally{globalThis.fetch=previous;}
+});
+
+test('YouTube uses the matching tab player for download and retry when background requests receive 403',async()=>{
+ reset();
+ const pageUrl='https://www.youtube.com/watch?v=jNQXAC9IVRw',otherUrl='https://www.youtube.com/watch?v=M7lc1UVf-VE';
+ const originalFetch=globalThis.fetch,originalInject=chrome.scripting.executeScript,originalQuery=chrome.tabs.query;
+ let location=new URL(pageUrl),networkRequests=0,tabRequests=0,tabStatus=200,token='first',status='OK',indexed=true,sabrOnly=false;
+ const track=(itag:number,mimeType:string,height?:number)=>({itag,height,mimeType,url:`https://rr1.googlevideo.com/videoplayback?itag=${itag}&token=${token}`,initRange:{start:'0',end:'100'},indexRange:{start:'101',end:'180'}});
+ const playback=()=>({playabilityStatus:{status:'OK'},videoDetails:{videoId:'jNQXAC9IVRw',lengthSeconds:'19'},streamingData:{adaptiveFormats:[track(137,'video/mp4; codecs="avc1.640028"',1080),track(140,'audio/mp4; codecs="mp4a.40.2"')]}});
+ const sabr={streamingData:{adaptiveFormats:[],serverAbrStreamingUrl:'https://rr1.googlevideo.com/videoplayback?sabr=1'}};
+ const player={classList:{contains:()=>false},getPlayerResponse:()=>status==='OK'
+  ? {...playback(),...(!indexed?sabr:{})}
+  : {playabilityStatus:{status}}};
+ globalThis.fetch=async()=>{networkRequests++;return new Response(null,{status:403});};
+ const tabs:Partial<chrome.tabs.Tab>[]=[
+  {id:3,url:otherUrl,active:true}, {id:4,url:pageUrl,discarded:true}, {id:1,url:pageUrl},
+ ];
+ chrome.tabs.query=async()=>tabs as chrome.tabs.Tab[];
+ chrome.scripting.executeScript=async injection=>{
+  assert.equal(injection.target.tabId,1);assert.equal(injection.world,'MAIN');
+  assert('func' in injection&&'args' in injection);
+  const inTabFetch:typeof fetch=async(url,options)=>{
+   tabRequests++;
+   assert.equal(url,'/youtubei/v1/player?key=fixture-key');assert.equal(options?.credentials,'same-origin');
+   assert.equal(options?.method,'POST');assert.equal(JSON.parse(String(options?.body)).videoId,'jNQXAC9IVRw');
+   return new Response(tabStatus===200?JSON.stringify(playback()):null,{status:tabStatus});
+  };
+  const window={ytInitialPlayerResponse:{...playback(),...(sabrOnly?sabr:{})},ytcfg:{get:()=> 'fixture-key'}};
+  const context={location,URLSearchParams,AbortSignal,fetch:inTabFetch,document:{querySelectorAll:()=>[player]},window,args:injection.args};
+  return [{frameId:0,documentId:'youtube',result:await runInNewContext(`(${injection.func})(...args)`,context)}];
+ };
+ try{
+  const asset=mergeEvidence([],{url:pageUrl,title:'Video',pageUrl,width:1920,height:1080,playing:true,primary:true,protected:false,source:'player',format:'DASH',contentType:'video/mp4'})[0];
+  session['page:1']={pageUrl,assets:[asset],documentKey:'youtube',updatedAt:Date.now()};
+  const response=await ui({type:'START',tabId:1,assetId:asset.id,variantId:'yt-137'});
+  assert(response.ok,response.error);assert.match(local.tasks[0].dash.audio.url,/token=first/);
+  local.tasks[0].state='failed';token='new';indexed=false;
+  const retry=await ui({type:'TASK',id:local.tasks[0].id,action:'retry'});
+  assert(retry.ok,retry.error);assert.equal(local.tasks[0].quality,'1080p');assert.match(local.tasks[0].url,/token=new/);
+  assert.equal(networkRequests,0);assert.equal(tabRequests,0);
+
+  sabrOnly=true;token='from-tab';
+  const fromTab=await ui({type:'RESOLVE',tabId:1,assetId:asset.id});
+  assert(fromTab.ok,fromTab.error);assert.match(fromTab.value.variants[0].url,/token=from-tab/);
+  assert.equal(networkRequests,0);assert.equal(tabRequests,1);
+  tabStatus=403;
+  const denied=await ui({type:'RESOLVE',tabId:1,assetId:asset.id});
+  assert.equal(denied.ok,false);assert.match(denied.error,/SABR.*HTTP 403/);
+  assert.equal(networkRequests,0);assert.equal(tabRequests,2);
+
+  status='LOGIN_REQUIRED';
+  const restricted=await ui({type:'RESOLVE',tabId:1,assetId:asset.id});
+  assert.equal(restricted.ok,false);assert.equal(networkRequests,0);assert.equal(tabRequests,2);
+  location=new URL(otherUrl);
+  const changed=await ui({type:'RESOLVE',tabId:1,assetId:asset.id});
+  assert.equal(changed.ok,false);assert.match(changed.error,/HTTP 403/);assert.equal(networkRequests,1);
+ }finally{globalThis.fetch=originalFetch;chrome.scripting.executeScript=originalInject;chrome.tabs.query=originalQuery;}
 });
 
 test('Douyin background validates share metadata, scopes headers and starts/refetches a complete MP4',async()=>{

@@ -23,10 +23,11 @@ await mkdir(resolve(output,'icons'),{recursive:true});
 for(const size of [16,32,48,128])await copyFile(resolve('public/icons',size+'.png'),resolve(output,'icons',size+'.png'));
 await copyFile(resolve('LICENSE'),resolve(output,'LICENSE'));
 const licenses=[];
-for(const pkg of ['react','react-dom','scheduler','lucide-react','mux.js','@babel/runtime','global','min-document','dom-walk','process']) {
+for(const pkg of ['react','react-dom','scheduler','lucide-react','mux.js','googlevideo','@babel/runtime','global','min-document','dom-walk','process']) {
   for(const filename of ['LICENSE','LICENSE.txt','LICENSE.md']) {
     try{licenses.push('\n'+pkg+'\n'+await readFile(resolve('node_modules',pkg,filename),'utf8'));break;}catch{}
   }
 }
+licenses.push('\n@bufbuild/protobuf\n'+await readFile(resolve('licenses/protobuf-es.txt'),'utf8'));
 await writeFile(resolve(output,'THIRD-PARTY-NOTICES.txt'),'Third-party licenses for bundled code. Full dependency versions: package-lock.json.\n'+licenses.join('\n'));
 console.log('Chrome extension: '+output);

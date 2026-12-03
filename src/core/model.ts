@@ -1,6 +1,7 @@
-export type Protocol = 'HLS' | 'MP4' | 'WEBM' | 'DASH';
+export type Protocol = 'HLS' | 'MP4' | 'WEBM' | 'DASH' | 'SABR';
 import type {DashSource} from './dash/mp4';
-export type Variant = { id: string; url: string; label: string; height?: number; bandwidth?: number; codecs?: string; audioGroup?: string; dash?:DashSource };
+import type {SabrSource} from './sites/youtube-sabr';
+export type Variant = { id: string; url: string; label: string; height?: number; bandwidth?: number; codecs?: string; audioGroup?: string; dash?:DashSource; sabr?:SabrSource };
 export type VideoEvidence = { url?: string; playerId?: string; sourceKey?: string; format?: 'DASH'; title: string; pageUrl: string; poster?: string; width: number; height: number; duration?: number; playing: boolean; primary: boolean; protected: boolean; source: 'player' | 'network' | 'script'; contentType?: string; size?: number };
 export type PlayerSelection = { playerId: string; sourceKey: string; title: string; playing: boolean; selectedAt: number; mode?:'auto'|'manual' };
 export type MediaAsset = {
@@ -18,6 +19,7 @@ export type DownloadRecord = {
   segments: number; totalSegments?: number; speed: number; downloadId?: number;
   error?: string; neededOrigins?: string[]; outputUrl?: string;
   dash?:DashSource;
+  sabr?:SabrSource;
   resolutionUrl?:string;
   destinationId?:string;
 };
@@ -29,6 +31,7 @@ export type Snapshot = { page: PageCatalog | null; tasks: DownloadRecord[]; pref
 export const runningStates: DownloadState[] = ['resolving', 'downloading', 'merging', 'saving'];
 export const activeStates: DownloadState[] = [...runningStates, 'paused', 'cancelling'];
 export const clearableStates: DownloadState[] = ['completed', 'cancelled'];
+export function isStreamProtocol(protocol:Protocol) {return protocol==='HLS'||protocol==='DASH'||protocol==='SABR';}
 export function httpUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 16000) return;
   try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : undefined; } catch { return; }
@@ -42,5 +45,5 @@ export function safeFilename(title: string, quality: string, extension: string):
 export function taskProgress(task: DownloadRecord): number | undefined {
   if (task.state === 'completed') return 100;
   if (task.totalBytes && task.totalBytes > 0) return Math.min(100, task.bytes / task.totalBytes * 100);
-  if (['HLS','DASH'].includes(task.protocol) && task.totalSegments) return Math.min(100, task.segments / task.totalSegments * 100);
+  if (isStreamProtocol(task.protocol) && task.totalSegments) return Math.min(100, task.segments / task.totalSegments * 100);
 }

@@ -13,6 +13,7 @@
     "test:platforms": "node scripts/test-platforms.mjs"
   },
   "dependencies": {
+    "googlevideo": "5.1.0",
     "lucide-react": "^0.468.0",
     "mux.js": "^7.1.0",
     "react": "^19.0.0",

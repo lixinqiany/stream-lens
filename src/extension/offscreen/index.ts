@@ -7,6 +7,9 @@ import {sameHlsTimeline} from '../../core/hls/refresh';
 import { TsTransmuxer } from '../../core/hls/transmux';
 import { validateMp4Init } from '../../core/hls/mp4';
 import {mergeDashInit,parseSidx,patchDashFragment,type DashTrack} from '../../core/dash/mp4';
+import {muxSabr} from '../../core/dash/sabr-mux';
+import {sabrMediaUrl} from '../../core/sites/youtube-sabr';
+import {SabrStream} from 'googlevideo/sabr-stream';
 import type { RunnerMessage } from '../../platform/messages';
 
 type Job={task:DownloadRecord;controller:AbortController;paused:boolean;cancelled:boolean;wake?:()=>void;done?:Promise<void>;cleanupError?:unknown};
@@ -86,6 +89,7 @@ async function openOutput(job:Job):Promise<OutputWriter> {
   return output;
 }
 async function run(job:Job) {
+  if(job.task.protocol==='SABR'){await runSabr(job);return;}
   if(job.task.protocol==='DASH'){await runDash(job);return;}
   if(['MP4','WEBM'].includes(job.task.protocol)){await runDirect(job);return;}
   let output:OutputWriter|undefined,transmuxer:TsTransmuxer|undefined;
@@ -171,6 +175,56 @@ async function run(job:Job) {
     transmuxer?.dispose();if(!completed)await discardOutput(job,output);
     jobs.delete(job.task.id);
     void maybeClose();
+  }
+}
+
+async function runSabr(job:Job) {
+  let output:OutputWriter|undefined,stream:SabrStream|undefined,completed=false,receivedLastSegments=false;
+  let video:ReadableStreamDefaultReader<ArrayBufferView<ArrayBufferLike>>|undefined,audio:typeof video;
+  try{
+    await progress(job,{state:'resolving',error:undefined,neededOrigins:undefined});
+    const source=job.task.sabr,url=sabrMediaUrl(job.task.url);
+    if(!source||!url)throw new Error(t('dash_track_information_is_missing_detect_the_video'));
+    if(job.task.destinationId)await checkDestination(job.task.destinationId);
+    stream=new SabrStream({
+      videoId:source.videoId,serverAbrStreamingUrl:url.href,videoPlaybackUstreamerConfig:source.config,
+      clientInfo:{clientName:source.clientName,clientVersion:source.clientVersion},formats:[source.video,source.audio],
+      fetchFunction:async(input,options)=>{
+        const media=sabrMediaUrl(String(input));
+        if(!media||!ArrayBuffer.isView(options?.body))throw new Error(t('invalid_video_request'));
+        const sabrBody=new Uint8Array(options.body.buffer,options.body.byteOffset,options.body.byteLength).slice();
+        const signals=options.signal?[job.controller.signal,options.signal]:[job.controller.signal];
+        return allowedResponse(media.href,{sabrBody,stream:true,signal:AbortSignal.any(signals)});
+      },
+    });
+    stream.on('trackStateUpdate',tracks=>{receivedLastSegments=tracks.video.endOfStreamReached&&tracks.audio.endOfStreamReached;});
+    const abort=()=>{void stream?.abort().catch(()=>{});};
+    job.controller.signal.addEventListener('abort',abort,{once:true});
+    job.controller.signal.throwIfAborted();
+    const tracks=await stream.start({videoFormat:source.video,audioFormat:source.audio,isPostLiveDvr:false,maxRetries:1});
+    video=tracks.videoStream.getReader();audio=tracks.audioStream.getReader();
+    output=await openOutput(job);
+    await progress(job,{state:job.paused?'paused':'downloading',totalSegments:source.durationMs,segments:0});
+    let lastAt=performance.now(),lastBytes=0;
+    for await(const fragment of muxSabr(video,audio)){
+      await waitActive(job);await output.write(fragment.data);
+      const now=performance.now();
+      if(now-lastAt>=250){
+        await progress(job,{bytes:output.bytes,segments:Math.min(fragment.timeMs,source.durationMs-1),speed:(output.bytes-lastBytes)*1000/(now-lastAt)});
+        lastAt=now;lastBytes=output.bytes;
+      }
+    }
+    if(!receivedLastSegments)throw new Error(t('video_file_is_incomplete_and_cannot_be_saved'));
+    await waitActive(job);await progress(job,{state:'merging',bytes:output.bytes,segments:source.durationMs,speed:0});
+    await output.finish(32);completed=true;
+  }catch(error){
+    await release(job.task.id);
+    await progress(job,{state:job.cancelled?'cancelled':'failed',speed:0,error:job.cancelled?undefined:error instanceof Error?error.message:t('video_or_audio_download_failed'),neededOrigins:error instanceof PermissionError?error.origins:undefined}).catch(()=>{});
+  }finally{
+    await stream?.abort().catch(()=>{});
+    video?.releaseLock();audio?.releaseLock();
+    if(!completed)await discardOutput(job,output);
+    jobs.delete(job.task.id);void maybeClose();
   }
 }
 async function runDash(job:Job) {
@@ -292,8 +346,8 @@ chrome.runtime.onMessage.addListener((message:RunnerMessage,sender,respond)=>{
   if(message.type==='RELEASE'){respondAfter(release(message.id),respond);return true;}
   if(message.type==='CONTROL') {
     const job=jobs.get(message.id);if(!job){if(message.action==='cancel'){respondAfter(release(message.id),respond);return true;}respond({ok:false,error:t("the_download_runner_stopped_start_the_download_again")});return;}
-    if(message.action==='pause'&&!job.paused){if(['merging','saving'].includes(job.task.state)){respond({ok:false,error:t("finishing_the_file_please_wait")});return;}job.paused=true;job.controller.abort();void progress(job,{state:'paused',speed:0}).catch(()=>{});}
-    if(message.action==='resume'&&job.paused){job.paused=false;job.controller=new AbortController();job.wake?.();void progress(job,{state:job.task.totalSegments?'downloading':'resolving'}).catch(()=>{});}
+    if(message.action==='pause'&&!job.paused){if(['merging','saving'].includes(job.task.state)){respond({ok:false,error:t("finishing_the_file_please_wait")});return;}job.paused=true;if(job.task.protocol!=='SABR')job.controller.abort();void progress(job,{state:'paused',speed:0}).catch(()=>{});}
+    if(message.action==='resume'&&job.paused){job.paused=false;if(job.controller.signal.aborted)job.controller=new AbortController();job.wake?.();void progress(job,{state:job.task.totalSegments?'downloading':'resolving'}).catch(()=>{});}
     if(message.action==='cancel'&&job.task.destinationId&&job.task.state==='saving'){respond({ok:false,error:t("saving_the_file_please_wait")});return;}
     if(message.action==='cancel'){job.cancelled=true;job.controller.abort();job.wake?.();respondAfter((async()=>{await job.done;if(job.cleanupError)throw job.cleanupError;await release(message.id);})(),respond);return true;}
     respond({ok:true});return;
